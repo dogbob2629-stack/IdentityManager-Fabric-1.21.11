@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "identitymanager",
+  "version": "${version}",
+  "name": "Identity Manager",
+  "description": "Инструменты диагностики профиля и подключения к своему серверу.",
+  "authors": ["dogbob2629-stack"],
+  "environment": "client",
+  "entrypoints": {
+    "client": ["ru.dogbob2629.identitymanager.IdentityManagerClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.1",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
