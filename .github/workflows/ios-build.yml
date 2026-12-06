@@ -20,7 +20,7 @@ jobs:
         run: |
           xcodebuild -project IdentityManager.xcodeproj -scheme IdentityManager -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
       - name: Import signing certificate and provisioning profile
-        if: ${{ secrets.IOS_P12_BASE64 != '' && secrets.IOS_P12_PASSWORD != '' && secrets.IOS_PROFILE_BASE64 != '' }}
+        if: ${{ env.IOS_P12_BASE64 != '' && env.IOS_P12_PASSWORD != '' && env.IOS_PROFILE_BASE64 != '' }}
         env:
           P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
@@ -54,7 +54,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :provisioningProfiles:ru.dogbob2629.identitymanager $PROFILE_UUID" build/ExportOptions.plist
           xcodebuild -exportArchive -archivePath build/IdentityManager.xcarchive -exportPath build/export -exportOptionsPlist build/ExportOptions.plist
       - name: Package unsigned IPA for inspection (not installable)
-        if: ${{ secrets.IOS_P12_BASE64 == '' || secrets.IOS_P12_PASSWORD == '' || secrets.IOS_PROFILE_BASE64 == '' }}
+        if: ${{ env.IOS_P12_BASE64 == '' || env.IOS_P12_PASSWORD == '' || env.IOS_PROFILE_BASE64 == '' }}
         working-directory: ios
         run: |
           mkdir -p build/unsigned/Payload
