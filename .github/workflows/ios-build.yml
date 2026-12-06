@@ -8,6 +8,10 @@ on:
 jobs:
   build:
     runs-on: macos-15
+    env:
+      IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+      IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+      IOS_PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
@@ -40,7 +44,7 @@ jobs:
           cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
           echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
       - name: Archive and export signed IPA
-        if: ${{ secrets.IOS_P12_BASE64 != '' && secrets.IOS_P12_PASSWORD != '' && secrets.IOS_PROFILE_BASE64 != '' }}
+        if: ${{ env.IOS_P12_BASE64 != '' && env.IOS_P12_PASSWORD != '' && env.IOS_PROFILE_BASE64 != '' }}
         working-directory: ios
         env:
           PROFILE_UUID: ${{ env.PROFILE_UUID }}
