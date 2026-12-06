@@ -1,0 +1,21 @@
+name: IdentityManager
+options:
+  bundleIdPrefix: ru.dogbob2629
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  IdentityManager:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.dogbob2629.identitymanager
+        PRODUCT_NAME: IdentityManager
+        SWIFT_VERSION: 5.0
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_CFBundleDisplayName: IdentityManager
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Manual
