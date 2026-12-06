@@ -63,8 +63,9 @@ public final class IdentityManagerScreen extends Screen {
         addDrawableChild(ButtonWidget.builder(Text.literal("Скопировать запрос на разбан"), b -> copyAppeal())
                 .dimensions(buttonX, 219, 210, 20).build());
 
-        addDrawableChild(ButtonWidget.builder(Text.literal("Подсказка: Geyser / Floodgate / бан"), b -> showHelp())
-                .dimensions(buttonX, 243, 210, 20).build());
+        addDrawableChild(ButtonWidget.builder(Text.literal("Читы: предметы / креатив / полёт"), b ->
+                MinecraftClient.getInstance().setScreen(new IdentityManagerCheatsScreen(this))
+        ).dimensions(buttonX, 243, 210, 20).build());
 
         addDrawableChild(ButtonWidget.builder(Text.literal("Закрыть"), b ->
                 MinecraftClient.getInstance().setScreen(null)
