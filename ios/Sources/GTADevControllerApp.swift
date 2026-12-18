@@ -14,6 +14,8 @@ struct Workflow: Decodable, Identifiable {
 }
 
 struct WorkflowResponse: Decodable { let workflows: [Workflow] }
+struct WorkflowRun: Decodable { let id: Int; let status: String; let conclusion: String? }
+struct WorkflowRunsResponse: Decodable { let workflow_runs: [WorkflowRun] }
 
 enum GitHubError: LocalizedError {
     case badURL, http(Int, String), invalidResponse
@@ -70,6 +72,30 @@ final class GitHubClient {
         guard let http = response as? HTTPURLResponse else { throw GitHubError.invalidResponse }
         guard http.statusCode == 204 else { throw GitHubError.http(http.statusCode, "Запуск workflow отклонён. Проверь inputs task/cycle/total_cycles и права токена.") }
     }
+    func latestRunID(repo: String, workflow: Int, branch: String) async throws -> Int {
+        let parts = repo.split(separator: "/")
+        guard parts.count == 2, let encoded = branch.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { throw GitHubError.badURL }
+        let result: WorkflowRunsResponse = try await request("/repos/\(parts[0])/\(parts[1])/actions/workflows/\(workflow)/runs?event=workflow_dispatch&branch=\(encoded)&per_page=20")
+        return result.workflow_runs.map(\.id).max() ?? 0
+    }
+    func waitForNewRun(repo: String, workflow: Int, branch: String, after: Int) async throws -> Int {
+        for _ in 0..<225 {
+            let newest = try await latestRunID(repo: repo, workflow: workflow, branch: branch)
+            if newest > after { return newest }
+            try await Task.sleep(nanoseconds: 8_000_000_000)
+        }
+        throw GitHubError.http(408, "GitHub не создал запуск за 30 минут. Проверь Actions.")
+    }
+    func waitForCompletion(repo: String, runID: Int) async throws -> String {
+        let parts = repo.split(separator: "/")
+        guard parts.count == 2 else { throw GitHubError.badURL }
+        for _ in 0..<2160 {
+            let run: WorkflowRun = try await request("/repos/\(parts[0])/\(parts[1])/actions/runs/\(runID)")
+            if run.status == "completed" { return run.conclusion ?? "unknown" }
+            try await Task.sleep(nanoseconds: 10_000_000_000)
+        }
+        throw GitHubError.http(408, "Workflow не завершился за 6 часов.")
+    }
 }
 struct EmptyResponse: Decodable {}
 
@@ -100,6 +126,7 @@ struct ContentView: View {
     @State private var cycles = 1
     @State private var status = "Готово к подключению"
     @State private var busy = false
+    @State private var stopRequested = false
     @State private var alertText: String?
     private let bg = Color(red: 0.035, green: 0.065, blue: 0.12)
     var body: some View {
@@ -129,6 +156,10 @@ struct ContentView: View {
                             TextEditor(text: $task).frame(minHeight: 125).scrollContentBackground(.hidden).padding(7).background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
                             Stepper("Количество запусков: \(cycles)", value: $cycles, in: 1...20)
                             Button(action: startRun) { label("ЗАПУСТИТЬ WORKFLOW", icon: "play.fill") }.disabled(busy || selectedID == nil || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            if busy {
+                                Button(action: stopCycles) { Label("ОСТАНОВИТЬ ПОСЛЕ ТЕКУЩЕГО ЗАПУСКА", systemImage: "stop.fill").font(.subheadline).frame(maxWidth: .infinity).padding(12).background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 12)) }
+                                    .foregroundStyle(.white)
+                            }
                         }
                         section("СОСТОЯНИЕ") {
                             HStack { if busy { ProgressView().tint(.cyan) }; Text(status).foregroundStyle(.white).fontWeight(.medium) }
@@ -166,17 +197,45 @@ struct ContentView: View {
             } catch { await MainActor.run { status = "Ошибка подключения"; alertText = error.localizedDescription; busy = false } }
         }
     }
+    private func stopCycles() {
+        stopRequested = true
+        status = "Остановка запрошена. Текущий Workflow завершится, новые циклы не отправятся."
+    }
     private func startRun() {
         guard let id = selectedID else { return }
-        busy = true; status = "Отправляю запуск…"
+        busy = true; stopRequested = false; status = "Подготавливаю последовательный запуск…"
+        let total = cycles
+        let selectedRepo = repo
+        let selectedBranch = branch
+        let selectedTask = task
         Task {
             do {
                 let client = GitHubClient(token: token)
-                for i in 1...cycles {
-                    try await client.dispatch(repo: repo, workflow: id, branch: branch, task: task, cycle: i, total: cycles)
+                var baseline = try await client.latestRunID(repo: selectedRepo, workflow: id, branch: selectedBranch)
+                var completed = 0
+                for i in 1...total {
+                    let shouldStop = await MainActor.run { stopRequested }
+                    if shouldStop { break }
+                    await MainActor.run { status = "Отправляю цикл \(i)/\(total)…" }
+                    try await client.dispatch(repo: selectedRepo, workflow: id, branch: selectedBranch, task: selectedTask, cycle: i, total: total)
+                    await MainActor.run { status = "Цикл \(i)/\(total): жду запуска GitHub Actions…" }
+                    let runID = try await client.waitForNewRun(repo: selectedRepo, workflow: id, branch: selectedBranch, after: baseline)
+                    baseline = runID
+                    await MainActor.run { status = "Цикл \(i)/\(total): выполняется GitHub run #\(runID)…" }
+                    let conclusion = try await client.waitForCompletion(repo: selectedRepo, runID: runID)
+                    guard conclusion == "success" else {
+                        throw GitHubError.http(422, "Цикл \(i) завершился: \(conclusion). Следующие циклы остановлены.")
+                    }
+                    completed = i
+                    await MainActor.run { status = "Успешно завершено: \(completed)/\(total)" }
                 }
-                await MainActor.run { status = "Отправлено запусков: \(cycles)"; busy = false }
-            } catch { await MainActor.run { status = "Ошибка запуска"; alertText = error.localizedDescription; busy = false } }
+                await MainActor.run {
+                    status = stopRequested ? "Остановлено после \(completed) циклов." : "Готово: успешно завершено \(completed)/\(total) циклов."
+                    busy = false
+                }
+            } catch {
+                await MainActor.run { status = "Цикл остановлен из-за ошибки"; alertText = error.localizedDescription; busy = false }
+            }
         }
     }
 }
