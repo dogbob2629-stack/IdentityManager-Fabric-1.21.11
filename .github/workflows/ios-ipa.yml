@@ -1,0 +1,35 @@
+name: Build iOS IPA
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-ipa.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Build unsigned app
+        working-directory: ios
+        run: |
+          xcodebuild -project GTADevController.xcodeproj -scheme GTADevController -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/GTADevController.app Payload/
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload GTA-Dev-Controller-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GTA-Dev-Controller-unsigned-IPA
+          path: ios/GTA-Dev-Controller-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
