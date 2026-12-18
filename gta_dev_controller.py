@@ -28,9 +28,12 @@ class GitHub:
     def workflows(self, repo):
         o,n=repo.split("/",1)
         return self.call("GET",f"/repos/{o}/{n}/actions/workflows?per_page=100").get("workflows",[])
-    def dispatch(self, repo, workflow_id, branch):
+    def dispatch(self, repo, workflow_id, branch, inputs=None):
         o,n=repo.split("/",1)
-        self.call("POST",f"/repos/{o}/{n}/actions/workflows/{workflow_id}/dispatches",{"ref":branch})
+        payload={"ref":branch}
+        if inputs:
+            payload["inputs"]={str(k):str(v) for k,v in inputs.items()}
+        self.call("POST",f"/repos/{o}/{n}/actions/workflows/{workflow_id}/dispatches",payload)
 
 class App(tk.Tk):
     def __init__(self):
@@ -96,18 +99,21 @@ class App(tk.Tk):
         if not self.api or not self.choice.get(): messagebox.showwarning("Нет workflow","Сначала подключись и выбери workflow."); return
         try: count=int(self.count.get()); pause=int(self.pause.get())
         except ValueError: messagebox.showerror("Параметры","Введи целые числа."); return
+        task=self.task.get().strip()
+        if not task: messagebox.showerror("Задача","Опиши задачу перед запуском."); return
+        if len(task)>10000: messagebox.showerror("Задача","Максимальная длина задачи — 10 000 символов."); return
         if not 1<=count<=20 or pause<1: messagebox.showerror("Параметры","Допустимо 1–20 циклов и пауза от 1 минуты."); return
         wf=self.wfs[self.choice.get()]; self.stop_flag.clear(); self.running=True
         self.start.configure(state="disabled"); self.stop.configure(state="normal"); self.save()
-        threading.Thread(target=self._cycles,args=(count,pause,wf),daemon=True).start()
-    def _cycles(self,count,pause,wf):
+        threading.Thread(target=self._cycles,args=(count,pause,wf,task),daemon=True).start()
+    def _cycles(self,count,pause,wf,task):
         repo=self.repo.get().strip(); branch=self.branch.get().strip() or "main"
         for i in range(count):
             if self.stop_flag.is_set(): break
             self.events.put(("status",f"Отправляю цикл {i+1}/{count}…"))
             try:
-                self.api.dispatch(repo,wf["id"],branch)
-                self.events.put(("log",f"Цикл {i+1}/{count}: workflow запущен. Задача в интерфейсе: {self.task.get()}"))
+                self.api.dispatch(repo,wf["id"],branch,{"task":task,"cycle":i+1,"total_cycles":count})
+                self.events.put(("log",f"Цикл {i+1}/{count}: задача передана в workflow_dispatch."))
             except Exception as e:self.events.put(("error",str(e))); break
             if i<count-1 and self.stop_flag.wait(pause*60): break
         self.events.put(("done",None))
