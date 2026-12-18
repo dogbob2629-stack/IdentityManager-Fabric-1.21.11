@@ -14,7 +14,7 @@ struct Workflow: Decodable, Identifiable {
 }
 
 struct WorkflowResponse: Decodable { let workflows: [Workflow] }
-struct WorkflowRun: Decodable { let id: Int; let status: String; let conclusion: String? }
+struct WorkflowRun: Decodable { let id: Int; let status: String; let conclusion: String?; let display_title: String }
 struct WorkflowRunsResponse: Decodable { let workflow_runs: [WorkflowRun] }
 
 enum GitHubError: LocalizedError {
@@ -58,7 +58,7 @@ final class GitHubClient {
         let result: WorkflowResponse = try await request("/repos/\(parts[0])/\(parts[1])/actions/workflows?per_page=100")
         return result.workflows.filter { $0.state == "active" }
     }
-    func dispatch(repo: String, workflow: Int, branch: String, task: String, cycle: Int, total: Int) async throws {
+    func dispatch(repo: String, workflow: Int, branch: String, task: String, cycle: Int, total: Int, requestID: String) async throws {
         let parts = repo.split(separator: "/")
         guard parts.count == 2, let url = URL(string: "https://api.github.com/repos/\(parts[0])/\(parts[1])/actions/workflows/\(workflow)/dispatches") else { throw GitHubError.badURL }
         var req = URLRequest(url: url)
@@ -67,24 +67,28 @@ final class GitHubClient {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["ref": branch, "inputs": ["task": task, "cycle": String(cycle), "total_cycles": String(total)]])
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["ref": branch, "inputs": ["task": task, "cycle": String(cycle), "total_cycles": String(total), "request_id": requestID]])
         let (_, response) = try await URLSession.shared.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw GitHubError.invalidResponse }
         guard http.statusCode == 204 else { throw GitHubError.http(http.statusCode, "Запуск workflow отклонён. Проверь inputs task/cycle/total_cycles и права токена.") }
     }
-    func latestRunID(repo: String, workflow: Int, branch: String) async throws -> Int {
+    func workflowRuns(repo: String, workflow: Int, branch: String) async throws -> [WorkflowRun] {
         let parts = repo.split(separator: "/")
         guard parts.count == 2, let encoded = branch.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { throw GitHubError.badURL }
         let result: WorkflowRunsResponse = try await request("/repos/\(parts[0])/\(parts[1])/actions/workflows/\(workflow)/runs?event=workflow_dispatch&branch=\(encoded)&per_page=20")
-        return result.workflow_runs.map(\.id).max() ?? 0
+        return result.workflow_runs
     }
-    func waitForNewRun(repo: String, workflow: Int, branch: String, after: Int) async throws -> Int {
+    func latestRunID(repo: String, workflow: Int, branch: String) async throws -> Int {
+        return try await workflowRuns(repo: repo, workflow: workflow, branch: branch).map(\.id).max() ?? 0
+    }
+    func waitForNewRun(repo: String, workflow: Int, branch: String, after: Int, requestID: String) async throws -> Int {
+        let expected = "GTA Dev Controller · \(requestID)"
         for _ in 0..<225 {
-            let newest = try await latestRunID(repo: repo, workflow: workflow, branch: branch)
-            if newest > after { return newest }
+            let runs = try await workflowRuns(repo: repo, workflow: workflow, branch: branch)
+            if let match = runs.first(where: { $0.id > after && $0.display_title == expected }) { return match.id }
             try await Task.sleep(nanoseconds: 8_000_000_000)
         }
-        throw GitHubError.http(408, "GitHub не создал запуск за 30 минут. Проверь Actions.")
+        throw GitHubError.http(408, "GitHub не создал запуск с ID \(requestID) за 30 минут. Проверь Actions.")
     }
     func waitForCompletion(repo: String, runID: Int) async throws -> String {
         let parts = repo.split(separator: "/")
@@ -120,7 +124,7 @@ struct ContentView: View {
     @State private var token = TokenStore.load()
     @State private var repo = "dogbob2629-stack/GTA-6"
     @State private var branch = "main"
-    @State private var task = "Проверь проект, найди следующую небольшую задачу, внеси безопасное улучшение и запусти тесты."
+    @State private var task = "Работай над dogbob2629-stack/GTA-6 (Vice Coast), Godot 4.4.1 / GDScript. Изучи README.md, GAME_SCOPE.md, GAME_SYSTEMS.md, SYSTEM_PROGRESS.md, актуальные исходники и историю коммитов. Выбери одну полезную незавершённую игровую задачу, не повторяй уже сделанное, реализуй её без заглушек и без удаления функций, добавь регрессионные smoke-тесты, запусти все проверки Godot, исправь ошибки и проверь diff. Обновляй прогресс только по подтверждённой реализации. Если workflow не умеет писать код с ИИ, честно выполни только проверки."
     @State private var workflows: [Workflow] = []
     @State private var selectedID: Int?
     @State private var cycles = 1
@@ -217,9 +221,10 @@ struct ContentView: View {
                     let shouldStop = await MainActor.run { stopRequested }
                     if shouldStop { break }
                     await MainActor.run { status = "Отправляю цикл \(i)/\(total)…" }
-                    try await client.dispatch(repo: selectedRepo, workflow: id, branch: selectedBranch, task: selectedTask, cycle: i, total: total)
+                    let requestID = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+                    try await client.dispatch(repo: selectedRepo, workflow: id, branch: selectedBranch, task: selectedTask, cycle: i, total: total, requestID: requestID)
                     await MainActor.run { status = "Цикл \(i)/\(total): жду запуска GitHub Actions…" }
-                    let runID = try await client.waitForNewRun(repo: selectedRepo, workflow: id, branch: selectedBranch, after: baseline)
+                    let runID = try await client.waitForNewRun(repo: selectedRepo, workflow: id, branch: selectedBranch, after: baseline, requestID: requestID)
                     baseline = runID
                     await MainActor.run { status = "Цикл \(i)/\(total): выполняется GitHub run #\(runID)…" }
                     let conclusion = try await client.waitForCompletion(repo: selectedRepo, runID: runID)
