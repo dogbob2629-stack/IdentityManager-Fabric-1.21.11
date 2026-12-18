@@ -34,6 +34,36 @@ class GitHub:
         if inputs:
             payload["inputs"]={str(k):str(v) for k,v in inputs.items()}
         self.call("POST",f"/repos/{o}/{n}/actions/workflows/{workflow_id}/dispatches",payload)
+    def workflow_runs(self, repo, workflow_id, branch):
+        o,n=repo.split("/",1)
+        q=urllib.parse.urlencode({"event":"workflow_dispatch","branch":branch,"per_page":20})
+        return self.call("GET",f"/repos/{o}/{n}/actions/workflows/{workflow_id}/runs?{q}").get("workflow_runs",[])
+    def latest_run_id(self, repo, workflow_id, branch):
+        runs=self.workflow_runs(repo,workflow_id,branch)
+        return max((int(r["id"]) for r in runs),default=0)
+    def run_state(self, repo, run_id):
+        o,n=repo.split("/",1)
+        return self.call("GET",f"/repos/{o}/{n}/actions/runs/{run_id}")
+    def wait_for_run(self, repo, workflow_id, branch, after_id, stop_event, timeout=1800):
+        import time
+        deadline=time.monotonic()+timeout
+        while time.monotonic()<deadline:
+            if stop_event.is_set(): return None
+            runs=self.workflow_runs(repo,workflow_id,branch)
+            newer=[r for r in runs if int(r.get("id",0))>after_id]
+            if newer: return max(newer,key=lambda r:int(r["id"]))
+            stop_event.wait(8)
+        raise RuntimeError("GitHub не создал запуск за 30 минут. Проверьте Actions и доступность runner.")
+    def wait_for_completion(self, repo, run_id, stop_event, timeout=21600):
+        import time
+        deadline=time.monotonic()+timeout
+        while time.monotonic()<deadline:
+            if stop_event.is_set(): return "stopped"
+            run=self.run_state(repo,run_id)
+            if run.get("status")=="completed":
+                return run.get("conclusion") or "unknown"
+            stop_event.wait(10)
+        raise RuntimeError("Workflow не завершился за 6 часов; цикл остановлен.")
 
 class App(tk.Tk):
     def __init__(self):
@@ -108,15 +138,28 @@ class App(tk.Tk):
         threading.Thread(target=self._cycles,args=(count,pause,wf,task),daemon=True).start()
     def _cycles(self,count,pause,wf,task):
         repo=self.repo.get().strip(); branch=self.branch.get().strip() or "main"
-        for i in range(count):
-            if self.stop_flag.is_set(): break
-            self.events.put(("status",f"Отправляю цикл {i+1}/{count}…"))
-            try:
+        try:
+            baseline=self.api.latest_run_id(repo,wf["id"],branch)
+            for i in range(count):
+                if self.stop_flag.is_set(): break
+                self.events.put(("status",f"Отправляю цикл {i+1}/{count}…"))
                 self.api.dispatch(repo,wf["id"],branch,{"task":task,"cycle":i+1,"total_cycles":count})
-                self.events.put(("log",f"Цикл {i+1}/{count}: задача передана в workflow_dispatch."))
-            except Exception as e:self.events.put(("error",str(e))); break
-            if i<count-1 and self.stop_flag.wait(pause*60): break
-        self.events.put(("done",None))
+                self.events.put(("log",f"Цикл {i+1}/{count}: отправлено. Жду появления запуска GitHub Actions…"))
+                run=self.api.wait_for_run(repo,wf["id"],branch,baseline,self.stop_flag)
+                if run is None: break
+                run_id=int(run["id"]); baseline=run_id
+                self.events.put(("log",f"Цикл {i+1}/{count}: GitHub run #{run_id}, статус {run.get('status')}. Ожидаю завершения…"))
+                result=self.api.wait_for_completion(repo,run_id,self.stop_flag)
+                if result=="stopped": break
+                self.events.put(("log",f"Цикл {i+1}/{count}: результат — {result}."))
+                if result!="success":
+                    raise RuntimeError(f"Цикл {i+1} завершился с результатом «{result}». Следующие циклы остановлены, чтобы не продолжать после ошибки.")
+                if i<count-1 and self.stop_flag.wait(pause*60): break
+        except Exception as e:
+            self.events.put(("error",str(e)))
+            self.stop_flag.set()
+        finally:
+            self.events.put(("done",None))
     def halt(self):
         self.stop_flag.set(); self.status.set("Остановка: новые циклы не будут отправляться.")
         self.logline("Стоп запрошен. Уже запущенный Actions run продолжит работу.")
