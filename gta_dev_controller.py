@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """GTA Dev Controller — Russian GitHub Actions launcher. Python 3.10+, stdlib only."""
-import json, queue, threading, urllib.request, urllib.error, urllib.parse
+import json, queue, threading, urllib.request, urllib.error, urllib.parse, uuid
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -44,16 +44,17 @@ class GitHub:
     def run_state(self, repo, run_id):
         o,n=repo.split("/",1)
         return self.call("GET",f"/repos/{o}/{n}/actions/runs/{run_id}")
-    def wait_for_run(self, repo, workflow_id, branch, after_id, stop_event, timeout=1800):
+    def wait_for_run(self, repo, workflow_id, branch, after_id, request_id, stop_event, timeout=1800):
         import time
         deadline=time.monotonic()+timeout
         while time.monotonic()<deadline:
             if stop_event.is_set(): return None
             runs=self.workflow_runs(repo,workflow_id,branch)
-            newer=[r for r in runs if int(r.get("id",0))>after_id]
-            if newer: return max(newer,key=lambda r:int(r["id"]))
+            expected=f"GTA Dev Controller · {request_id}"
+            matched=[r for r in runs if int(r.get("id",0))>after_id and r.get("display_title")==expected]
+            if matched: return max(matched,key=lambda r:int(r["id"]))
             stop_event.wait(8)
-        raise RuntimeError("GitHub не создал запуск за 30 минут. Проверьте Actions и доступность runner.")
+        raise RuntimeError(f"GitHub не создал запуск с идентификатором {request_id} за 30 минут. Проверьте Actions и доступность runner.")
     def wait_for_completion(self, repo, run_id, stop_event, timeout=21600):
         import time
         deadline=time.monotonic()+timeout
@@ -70,7 +71,7 @@ class App(tk.Tk):
         super().__init__(); self.title("GTA DEV CONTROLLER"); self.geometry("920x680"); self.minsize(800,600)
         self.configure(bg="#09111f"); self.events=queue.Queue(); self.api=None; self.wfs={}; self.stop_flag=threading.Event(); self.running=False
         self.token=tk.StringVar(); self.repo=tk.StringVar(value=DEFAULT_REPO); self.branch=tk.StringVar(value="main")
-        self.task=tk.StringVar(value="Проверь проект Vice Coast, найди следующую небольшую задачу, проверь связанные файлы, внеси безопасное улучшение и запусти тесты.")
+        self.task=tk.StringVar(value=("Работай над dogbob2629-stack/GTA-6 (Vice Coast), Godot 4.4.1 / GDScript. Сначала изучи README.md, GAME_SCOPE.md, GAME_SYSTEMS.md и SYSTEM_PROGRESS.md, затем проверь актуальные исходники и историю коммитов. Выбери одну наиболее полезную незавершённую игровую задачу, учитывая зависимости и уже реализованные функции. Не повторяй сделанное. Внеси реальное интегрированное изменение без заглушек и без удаления существующего поведения. Добавь или обнови регрессионные smoke-тесты. Запусти импорт Godot, запуск главной сцены, save smoke и world smoke. Исправь ошибки, проверь diff и обнови документацию только по подтверждённым результатам. Не повышай процент готовности за документацию или тесты без нового игрового функционала. Если выбранный workflow не умеет редактировать код с помощью ИИ, честно выполни только его проверки и не заявляй о реализации задачи."))
         self.count=tk.StringVar(value="1"); self.pause=tk.StringVar(value="10")
         self._style(); self._ui(); self._load(); self.after(120,self._poll)
     def _style(self):
@@ -143,9 +144,10 @@ class App(tk.Tk):
             for i in range(count):
                 if self.stop_flag.is_set(): break
                 self.events.put(("status",f"Отправляю цикл {i+1}/{count}…"))
-                self.api.dispatch(repo,wf["id"],branch,{"task":task,"cycle":i+1,"total_cycles":count})
-                self.events.put(("log",f"Цикл {i+1}/{count}: отправлено. Жду появления запуска GitHub Actions…"))
-                run=self.api.wait_for_run(repo,wf["id"],branch,baseline,self.stop_flag)
+                request_id=uuid.uuid4().hex
+                self.api.dispatch(repo,wf["id"],branch,{"task":task,"cycle":i+1,"total_cycles":count,"request_id":request_id})
+                self.events.put(("log",f"Цикл {i+1}/{count}: отправлено (ID {request_id}). Жду именно свой запуск GitHub Actions…"))
+                run=self.api.wait_for_run(repo,wf["id"],branch,baseline,request_id,self.stop_flag)
                 if run is None: break
                 run_id=int(run["id"]); baseline=run_id
                 self.events.put(("log",f"Цикл {i+1}/{count}: GitHub run #{run_id}, статус {run.get('status')}. Ожидаю завершения…"))
