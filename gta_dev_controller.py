@@ -122,7 +122,6 @@ class App(tk.Tk):
         self.api=GitHub(self.token.get()); self.status.set("Проверяю GitHub…")
         def work():
             try:
-                self.api.call("GET","/user"); self.events.put(("log","GitHub подключён."))
                 self.events.put(("wf",self.api.workflows(self.repo.get().strip())))
             except Exception as e:self.events.put(("error",str(e)))
         threading.Thread(target=work,daemon=True).start()
