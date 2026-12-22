@@ -190,7 +190,6 @@ struct ContentView: View {
         Task {
             do {
                 let client = GitHubClient(token: token)
-                let _: UserResponse = try await client.request("/user")
                 let found = try await client.workflows(repo: repo)
                 await MainActor.run {
                     workflows = found; selectedID = found.first?.id
@@ -244,4 +243,3 @@ struct ContentView: View {
         }
     }
 }
-struct UserResponse: Decodable { let login: String }
