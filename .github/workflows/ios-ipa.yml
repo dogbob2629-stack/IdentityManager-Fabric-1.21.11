@@ -7,9 +7,16 @@ on:
       - '.github/workflows/ios-ipa.yml'
 permissions:
   contents: read
+
+# Do not cancel an in-progress build when another push/rerun targets this branch.
+concurrency:
+  group: ios-ipa-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
@@ -19,8 +26,11 @@ jobs:
         run: xcodegen generate
       - name: Build unsigned app
         working-directory: ios
+        shell: bash
         run: |
-          xcodebuild -project GTADevController.xcodeproj -scheme GTADevController -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+          set -o pipefail
+          mkdir -p build/logs
+          xcodebuild -project GTADevController.xcodeproj -scheme GTADevController -sdk iphoneos -configuration Release -derivedDataPath build CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/logs/xcodebuild.log
       - name: Package and verify unsigned IPA
         working-directory: ios
         shell: bash
@@ -50,3 +60,12 @@ jobs:
           path: ios/GTA-Dev-Controller-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload Xcode build log for diagnosis
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GTA-Dev-Controller-xcode-build-log
+          path: ios/build/logs/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
